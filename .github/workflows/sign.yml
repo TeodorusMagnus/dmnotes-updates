@@ -1,0 +1,111 @@
+# Подпись и публикация выпуска обновления «Заметок мастера».
+#
+# Запускается вручную для черновика выпуска vX.Y.Z, в котором лежат update.json и DMNotes.exe.enc.
+# 1. «Проверка черновика» сверяет манифест с файлом и печатает сводку.
+# 2. «Подпись и публикация» идёт в окружении release: ждёт одобрения владельца репозитория
+#    (кнопка Review deployments), и только после него получает ключ подписи.
+# Ключ подписи есть только в секретах окружения release и доступен только из ветки main.
+name: sign
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Черновик выпуска, например v0.6.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign
+  cancel-in-progress: false
+
+# Явный bash включает pipefail: отказ check.sh не должен потеряться за «| tee».
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  check:
+    name: Проверка черновика
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # черновики выпусков видны только с правом записи; этот шаг ничего не меняет
+    outputs:
+      manifest_sha: ${{ steps.check.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Черновик и его файлы
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "тег '$TAG' не вида vX.Y.Z"; exit 1; }
+          info="$(gh release view "$TAG" --json isDraft,assets)"
+          [ "$(jq -r .isDraft <<<"$info")" = "true" ] || { echo "$TAG — не черновик: опубликованные выпуски не переподписываются"; exit 1; }
+          names="$(jq -r '[.assets[].name] | sort | join(" ")' <<<"$info")"
+          [ "$names" = "DMNotes.exe.enc update.json" ] || { echo "в черновике должны быть ровно DMNotes.exe.enc и update.json, а там: $names"; exit 1; }
+          mkdir bundle
+          gh release download "$TAG" --dir bundle
+      - name: Проверка и сводка
+        id: check
+        run: |
+          latest="$(gh release list --exclude-drafts --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          tools/check.sh bundle "$TAG" "${latest#v}" | tee summary.txt
+          {
+            echo "## Выпуск $TAG ждёт подписи"
+            echo
+            echo '```'
+            cat summary.txt
+            echo '```'
+            echo
+            echo "Одобрение (Review deployments → release → Approve) подписывает этот манифест и делает выпуск последним: программы у игроков предложат обновление при следующем запуске."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "manifest_sha=$(sha256sum bundle/update.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  sign:
+    name: Подпись и публикация
+    needs: check
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      # Между проверкой и одобрением могло пройти время: подписываем только тот манифест, что был в сводке.
+      - name: Тот же черновик
+        env:
+          MANIFEST_SHA: ${{ needs.check.outputs.manifest_sha }}
+        run: |
+          [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ] || { echo "$TAG уже не черновик"; exit 1; }
+          mkdir bundle
+          gh release download "$TAG" --dir bundle
+          [ "$(ls bundle | sort | tr '\n' ' ')" = "DMNotes.exe.enc update.json " ] || { echo "состав черновика изменился"; exit 1; }
+          [ "$(sha256sum bundle/update.json | cut -d' ' -f1)" = "$MANIFEST_SHA" ] || { echo "манифест изменился после проверки"; exit 1; }
+          latest="$(gh release list --exclude-drafts --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          tools/check.sh bundle "$TAG" "${latest#v}" >/dev/null
+      - name: Подпись
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: tools/sign.sh bundle keys.txt
+      - name: Публикация
+        run: |
+          gh release upload "$TAG" bundle/update.json.sig
+          gh release edit "$TAG" --draft=false --latest
+      # Программа берёт манифест и подпись по этим же адресам.
+      - name: Выпуск виден как последний
+        run: |
+          base="https://github.com/$GH_REPO/releases/latest/download"
+          for i in 1 2 3 4 5 6; do
+            if curl -fsSL "$base/update.json" -o got.json && curl -fsSL "$base/update.json.sig" -o got.sig \
+              && cmp -s got.json bundle/update.json && cmp -s got.sig bundle/update.json.sig; then
+              echo "ок: $base отдаёт манифест и подпись выпуска $TAG"; exit 0
+            fi
+            sleep 10
+          done
+          echo "последний выпуск отдаёт не те файлы"; exit 1
