@@ -2,8 +2,10 @@
 # Проверка черновика выпуска перед подписью.
 #   tools/check.sh <папка с update.json и DMNotes.exe.enc> <тег vX.Y.Z> [версия последнего выпуска]
 # Печатает сводку для того, кто одобряет подпись. Ничего не подписывает и не меняет.
+# Список ключей витрины берётся из keys.txt рядом (или из переменной KEYS_FILE).
 set -euo pipefail
 dir="$1"; tag="$2"; latest="${3:-}"
+keys="${KEYS_FILE:-$(dirname "$0")/../keys.txt}"
 manifest="$dir/update.json"; file="$dir/DMNotes.exe.enc"
 fail() { echo "ОТКАЗ: $*" >&2; exit 1; }
 
@@ -24,6 +26,20 @@ version="$(field .version)"
 [ "$(jq -r '.notes | type' "$manifest")" = "string" ] || fail "notes — не строка"
 [ "$(jq -r '.notes | length' "$manifest")" -le 4000 ] || fail "notes длиннее 4000 знаков"
 
+# Из чего собран выпуск (так заявляет сборка). Ключи подписи, вшитые в новую программу, должны совпадать
+# с keys.txt витрины: смена ключей идёт только через правку keys.txt, то есть через PR с одобрением владельца.
+commit="$(field '.build.commit // ""')"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "в манифесте нет коммита сборки (build.commit)"
+[ "$(jq -r '.build.keys | type' "$manifest")" = "array" ] || fail "в манифесте нет списка ключей сборки (build.keys)"
+built_keys="$(jq -r '.build.keys[]' "$manifest" | tr 'A-F' 'a-f' | sort -u)"
+shop_keys="$(sed 's/#.*//' "$keys" | tr -d ' \t\r' | grep -v '^$' | tr 'A-F' 'a-f' | sort -u)"
+[ -n "$built_keys" ] || fail "в сборке нет ключей подписи"
+if [ "$built_keys" != "$shop_keys" ]; then
+  echo "Ключи подписи в сборке не совпадают с keys.txt витрины:" >&2
+  diff <(echo "$shop_keys") <(echo "$built_keys") | sed -n 's/^< /  нет в сборке:  /p; s/^> /  нет на витрине: /p' >&2
+  fail "смена ключей подписи возможна только вместе с правкой keys.txt витрины"
+fi
+
 size="$(stat -c %s "$file")"
 sum="$(sha256sum "$file" | cut -d' ' -f1)"
 [ "$(field .file.size)" = "$size" ] || fail "размер файла $size не совпадает с манифестом $(field .file.size)"
@@ -38,6 +54,8 @@ if [ -n "$latest" ]; then
 fi
 
 echo "Версия: $version (последняя на витрине: ${latest:-нет})"
+echo "Собрано из коммита dm-notes-app: $commit"
+echo "Ключи подписи в сборке: $(echo "$built_keys" | wc -l), совпадают с keys.txt витрины"
 echo "Файл: DMNotes.exe.enc, $size байт"
 echo "SHA-256 файла: $sum"
 echo "SHA-256 манифеста: $(sha256sum "$manifest" | cut -d' ' -f1)"
