@@ -56,6 +56,15 @@ fi
 echo "Версия: $version (последняя на витрине: ${latest:-нет})"
 echo "Собрано из коммита dm-notes-app: $commit"
 echo "Ключи подписи в сборке: $(echo "$built_keys" | wc -l), совпадают с keys.txt витрины"
+# Встроенный каталог рас (с 0.6.1): необязателен, но если заявлен - в правильном виде.
+races_commit="$(field '.build.races.commit // ""')"
+races_sha="$(field '.build.races.sha256 // ""')"
+if [ -n "$races_commit$races_sha" ]; then
+  [[ "$races_commit" =~ ^[0-9a-f]{40}$ && "$races_sha" =~ ^[0-9a-f]{64}$ ]] || fail "build.races: нужны коммит (40 знаков) и SHA-256 (64 знака)"
+  echo "Каталог рас: etherion-vault $races_commit, SHA-256 races.json $races_sha"
+else
+  echo "Каталог рас: не встроен"
+fi
 echo "Файл: DMNotes.exe.enc, $size байт"
 echo "SHA-256 файла: $sum"
 echo "SHA-256 манифеста: $(sha256sum "$manifest" | cut -d' ' -f1)"
