@@ -1,0 +1,6 @@
+# Всё, от чего зависит подпись выпуска, меняется только с одобрения владельца витрины.
+# Агенты пишут с аккаунта TeodorusMagnus и одобрить такую правку сами не могут.
+*             @teosmagus-ship-it
+/.github/     @teosmagus-ship-it
+/tools/       @teosmagus-ship-it
+/keys.txt     @teosmagus-ship-it
